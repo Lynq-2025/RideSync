@@ -1,0 +1,18 @@
+{
+  "name": "quorum",
+  "version": "1.0.0",
+  "description": "WhatsApp bridge for Quorum ride pooling",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node --watch index.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.9",
+    "express": "^4.19.2",
+    "pino": "^9.3.2",
+    "pino-pretty": "^11.2.1",
+    "qrcode-terminal": "^0.12.0"
+  }
+}
