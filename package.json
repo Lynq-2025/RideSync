@@ -10,9 +10,11 @@
   },
   "dependencies": {
     "@whiskeysockets/baileys": "^6.7.9",
+    "axios": "^1.14.0",
     "express": "^4.19.2",
     "pino": "^9.3.2",
     "pino-pretty": "^11.2.1",
+    "python": "^0.0.4",
     "qrcode-terminal": "^0.12.0"
   }
 }
