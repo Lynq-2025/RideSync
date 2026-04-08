@@ -7,11 +7,11 @@ import { Boom } from "@hapi/boom";
 import pino from "pino";
 import qrcode from "qrcode-terminal";
 import express from "express";
-import axios from "axios"; // Correct ES Module import
+import axios from "axios";
 
 const PORT = 3002;
 const TARGET_GROUP_NAME = "Lynq - 25";
-const PYTHON_BRAIN_URL = "http://localhost:5001/webhook"; // Using 5001 to avoid Mac conflicts
+const PYTHON_BRAIN_URL = "http://localhost:5001/webhook";
 
 const logger = pino({ level: "silent" });
 
@@ -41,9 +41,11 @@ async function resolveTargetGroupJid() {
     const groups = await sock.groupFetchAllParticipating();
     const allGroups = Object.values(groups || {});
     const match = allGroups.find(
-      (group) => group.subject === TARGET_GROUP_NAME || group.notify === TARGET_GROUP_NAME
+      (group) =>
+        group.subject === TARGET_GROUP_NAME ||
+        group.notify === TARGET_GROUP_NAME
     );
-    
+
     targetGroupJid = match?.id ?? null;
     if (targetGroupJid) {
       console.log(`🎯 Locked onto Group: ${TARGET_GROUP_NAME}`);
@@ -68,6 +70,9 @@ async function connectToWhatsApp() {
 
   sock.ev.on("creds.update", saveCreds);
 
+  // -------------------------------------------------------
+  // CONNECTION HANDLER
+  // -------------------------------------------------------
   sock.ev.on("connection.update", async (update) => {
     const { connection, lastDisconnect, qr } = update;
     if (qr) {
@@ -90,43 +95,37 @@ async function connectToWhatsApp() {
     }
   });
 
-  // The main message router
-  // The main message router
+  // -------------------------------------------------------
+  // INCOMING MESSAGE ROUTER
+  // -------------------------------------------------------
   sock.ev.on("messages.upsert", async ({ messages, type }) => {
-    // --- NEW DEBUG LINES ---
-    console.log(`\n🛎️ [PING] WhatsApp sent an event! Type: ${type}`);
-    // -----------------------
+    console.log(`\n🛎️  [PING] WhatsApp sent an event! Type: ${type}`);
 
     if (type !== "notify") return;
 
     for (const msg of messages) {
       const jid = msg.key.remoteJid;
-      
-      // --- NEW DEBUG LINES ---
+
       console.log(`📡 [INCOMING] Message from: ${jid} | fromMe: ${msg.key.fromMe}`);
-      // -----------------------
 
       if (msg.key.fromMe) {
-          console.log(`🛑 [IGNORED] Message was flagged as sent by you.`);
-          continue; 
+        console.log(`🛑 [IGNORED] Message was sent by you.`);
+        continue;
       }
 
       if (!jid) continue;
 
       const text = extractText(msg);
-      
-      // --- NEW DEBUG LINES ---
+
       if (!text) {
-          console.log(`🛑 [IGNORED] No readable text found. (Could be an image, or an encryption key sync issue)`);
-          console.log(JSON.stringify(msg.message, null, 2)); // Print the raw payload to see what went wrong
-          continue; 
+        console.log(`🛑 [IGNORED] No readable text found.`);
+        console.log(JSON.stringify(msg.message, null, 2));
+        continue;
       }
-      // -----------------------
 
       const isMsgGroup = isGroup(jid);
       const senderName = msg.pushName || "Someone";
-      
-      // ... (The rest of the code stays exactly the same)
+      const messageId = msg.key.id; // ← WhatsApp message ID for deletion tracking
 
       // -------------------------------------------------------------
       // SCENARIO 1: SILENT LISTENER (Message is from Target Group)
@@ -135,12 +134,13 @@ async function connectToWhatsApp() {
         console.log(`👂 [GROUP] ${senderName}: ${text}`);
         try {
           await axios.post(PYTHON_BRAIN_URL, {
-            type: "group_sync", // Tell Python just to remember this
+            type: "group_sync",
             senderName: senderName,
-            text: text
+            text: text,
+            messageId: messageId,  // ← passed so Python can store it for deletion tracking
           });
         } catch (e) {
-           // Fails silently if python isn't running yet
+          // Fails silently if Python isn't running yet
         }
       }
       // -------------------------------------------------------------
@@ -150,37 +150,74 @@ async function connectToWhatsApp() {
         console.log(`💬 [DM] Question received from ${jid}`);
         try {
           await axios.post(PYTHON_BRAIN_URL, {
-            type: "dm_request", // Tell Python we need an answer
+            type: "dm_request",
             senderJID: jid,
-            text: text
+            text: text,
           });
         } catch (e) {
-          console.log("⚠️ Python Brain offline. Is it running on port 5001?");
+          console.log("⚠️  Python Brain offline. Is it running on port 5001?");
         }
       }
       // Messages from other groups are completely ignored.
     }
   });
+
+  // -------------------------------------------------------
+  // DELETION HANDLER
+  // -------------------------------------------------------
+  sock.ev.on("messages.update", async (updates) => {
+    for (const update of updates) {
+      // Baileys marks deletions with messageStubType === 1
+      if (update.update?.messageStubType === 1) {
+        const deletedMsgId = update.key.id;
+        const fromJid = update.key.remoteJid;
+
+        // Only care about deletions from the target group
+        if (fromJid !== targetGroupJid) continue;
+
+        console.log(`🗑️  [DELETE] Message deleted: ${deletedMsgId}`);
+        try {
+          await axios.post(PYTHON_BRAIN_URL, {
+            type: "message_deleted",
+            messageId: deletedMsgId,
+          });
+        } catch (e) {
+          console.log("⚠️  Python Brain offline. Could not log deletion.");
+        }
+      }
+    }
+  });
 }
 
-// --- EXPRESS SERVER (For Python to talk back) ---
+// -------------------------------------------------------
+// EXPRESS SERVER (For Python to send messages back)
+// -------------------------------------------------------
 const app = express();
 app.use(express.json());
 
 app.post("/send", async (req, res) => {
   const { text, to } = req.body;
-  
-  if (!text || !to) return res.status(400).json({ error: "Missing text or destination" });
-  if (!sock || !isConnected) return res.status(503).json({ error: "WhatsApp disconnected" });
+
+  if (!text || !to)
+    return res.status(400).json({ error: "Missing text or destination" });
+  if (!sock || !isConnected)
+    return res.status(503).json({ error: "WhatsApp disconnected" });
 
   try {
-    // The bot sends the message ONLY to the specific DM address requested by Python
     await sock.sendMessage(to, { text });
     console.log(`📤 Replied to DM: "${text}"`);
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
+});
+
+app.get("/health", (req, res) => {
+  res.json({
+    status: isConnected ? "connected" : "disconnected",
+    monitoring: TARGET_GROUP_NAME,
+    groupJid: targetGroupJid,
+  });
 });
 
 app.listen(PORT, () => {
